@@ -8,7 +8,9 @@ import { useSupabaseAuth } from '@/lib/useSupabaseAuth';
 import { AuthControl } from '@/components/auth/AuthControl';
 import { MoveToCollectionSheet } from '@/components/games/MoveToCollectionSheet';
 import { PlayRatingDisplay, PlayRatingInput } from '@/components/games/PlayRating';
+import { MyRatingEditor } from '@/components/games/MyRatingEditor';
 import { PLAY_RATING_ASPECTS, sanitizePlayRatings } from '@/lib/playRatings';
+import { MY_RATING_DEFAULT, formatMyRating, readMyRating } from '@/lib/myRating';
 import { cacheGameDetails, removeCachedGame } from '@/lib/offlineGameStore';
 import {
   deletePlay,
@@ -18,6 +20,7 @@ import {
   removeGame,
   savePlay,
   setExpansionOwned,
+  setMyRating,
 } from '@/lib/libraryData';
 import { DemoNotice } from '@/components/demo/DemoNotice';
 import { useOnlineStatus } from '@/lib/useOnlineStatus';
@@ -35,7 +38,17 @@ import {
   BookIcon,
   SunIcon,
   MoonIcon,
+  StarIcon,
 } from '@/components/ui/Icons';
+
+/** Scrolls a just-opened form into view unless its top is already comfortably on screen. */
+function scrollIntoViewIfNeeded(element: HTMLElement | null) {
+  if (!element) return;
+  const { top } = element.getBoundingClientRect();
+  if (top >= 0 && top <= window.innerHeight * 0.6) return;
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  element.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+}
 
 export default function GameDetailPage() {
   const { user, isLoading: isAuthLoading, errorMessage: authError } = useSupabaseAuth();
@@ -90,20 +103,30 @@ export default function GameDetailPage() {
   const [playNotes, setPlayNotes] = useState('');
   const [playRatings, setPlayRatings] = useState<PlayRatings>({});
 
+  // Own 1–10 rating form state
+  const [isRatingOpen, setIsRatingOpen] = useState(false);
+  const [isSavingRating, setIsSavingRating] = useState(false);
+  const [ratingDraft, setRatingDraft] = useState(MY_RATING_DEFAULT);
+
   // On phones the form opens below the visible screen, so the button seemed to do nothing.
   // Each open bumps this counter; the effect below then scrolls the form into view.
   const playFormRef = useRef<HTMLDivElement>(null);
   const [playFormScrollRequest, setPlayFormScrollRequest] = useState(0);
 
   useEffect(() => {
-    const form = playFormRef.current;
-    if (playFormScrollRequest === 0 || !form) return;
-    // Only scroll when the form's top isn't comfortably on screen (desktop usually already shows it).
-    const { top } = form.getBoundingClientRect();
-    if (top >= 0 && top <= window.innerHeight * 0.6) return;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    form.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    if (playFormScrollRequest === 0) return;
+    scrollIntoViewIfNeeded(playFormRef.current);
   }, [playFormScrollRequest]);
+
+  // The rating form sits under the action buttons, which exist twice (mobile and desktop
+  // layouts, one hidden by CSS), so scroll to whichever copy is actually visible.
+  const ratingFormRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const [ratingFormScrollRequest, setRatingFormScrollRequest] = useState(0);
+
+  useEffect(() => {
+    if (ratingFormScrollRequest === 0) return;
+    scrollIntoViewIfNeeded(ratingFormRefs.current.find((form) => form?.offsetParent) ?? null);
+  }, [ratingFormScrollRequest]);
 
   // Load the game with its expansions and plays: real data (signed in) or demo data (signed out).
   const fetchGameDetails = useCallback(async () => {
@@ -113,6 +136,7 @@ export default function GameDetailPage() {
     if (libraryMode !== 'live') {
       setIsLoggingPlay(false);
       setEditingPlayId(null);
+      setIsRatingOpen(false);
     }
 
     const result = await loadGameDetails(libraryMode, rawId);
@@ -205,6 +229,30 @@ export default function GameDetailPage() {
     setPlayRatings(sanitizePlayRatings(play.ratings) ?? {});
     setIsLoggingPlay(true);
     setPlayFormScrollRequest((count) => count + 1);
+  };
+
+  const handleOpenRating = () => {
+    if (!canEdit || !game) return;
+    setRatingDraft(readMyRating(game.my_rating) ?? MY_RATING_DEFAULT);
+    setIsRatingOpen(true);
+    setRatingFormScrollRequest((count) => count + 1);
+  };
+
+  // Save (rating) or remove (null) the owner's own rating
+  const handleSaveRating = async (rating: number | null) => {
+    if (!game || !libraryMode || !canChangeNow()) return;
+    if (rating === null && !window.confirm(`Remove your rating for "${game.title}"?`)) return;
+    setIsSavingRating(true);
+    try {
+      const updatedGame = await setMyRating(libraryMode, game, rating);
+      setGame(updatedGame);
+      updateOfflineCache(updatedGame, expansions, plays);
+      setIsRatingOpen(false);
+    } catch (error) {
+      alert(`Could not ${rating === null ? 'remove' : 'save'} rating: ${errorText(error)}`);
+    } finally {
+      setIsSavingRating(false);
+    }
   };
 
   // Toggle expansion ownership
@@ -315,6 +363,8 @@ export default function GameDetailPage() {
 
   const initial = game.title.charAt(0).toUpperCase();
   const ratingText = game.rating ?? game.bgg_rating ? (game.rating ?? game.bgg_rating)?.toFixed(1) : '—';
+  const myRating = readMyRating(game.my_rating);
+  const ratingDisabledReason = !libraryMode ? 'Checking login status' : !canEdit ? 'Connect to rate this game' : undefined;
   const weightValue = game.weight ?? game.complexity_weight ?? 1.5;
   const ownedExpansionsCount = expansions.filter((e) => e.is_owned).length;
   const statusBlock = (
@@ -342,16 +392,53 @@ export default function GameDetailPage() {
       </div>
     </div>
   );
-  const actionButton = game.status === 'owned' ? (
-    <button
-      disabled={!canEdit}
-      title={logPlayDisabledReason}
-      onClick={handleStartNewPlay}
-      className="w-full h-12 rounded-2xl bg-[#0e8396] text-white dark:bg-[#38e1ff] dark:text-black font-display font-black text-sm flex items-center justify-center gap-2.5 shadow-lg active:scale-[0.98] transition-transform disabled:opacity-50 disabled:cursor-not-allowed"
-    >
-      <DiceIcon size={18} />
-      <span>Log a play</span>
-    </button>
+  // Rendered twice (mobile + desktop layouts); `copy` picks which ref slot the rating form uses.
+  const renderActionButtons = (copy: 0 | 1) => game.status === 'owned' ? (
+    <div className="space-y-3">
+      <button
+        type="button"
+        disabled={!canEdit}
+        title={ratingDisabledReason}
+        onClick={handleOpenRating}
+        aria-expanded={isRatingOpen}
+        style={{
+          backgroundColor: 'var(--bg-surface-elevated)',
+          borderColor: 'var(--border-surface-elevated)',
+        }}
+        className="w-full h-12 rounded-2xl border font-display font-black text-sm flex items-center justify-center gap-2.5 active:scale-[0.98] transition-transform disabled:opacity-50 disabled:cursor-not-allowed"
+      >
+        <StarIcon size={18} className="text-[#0e8396] dark:text-[#38e1ff]" />
+        <span>{myRating === null ? 'Give rating' : 'Adjust rating'}</span>
+      </button>
+      {isRatingOpen && (
+        <div
+          ref={(element) => {
+            ratingFormRefs.current[copy] = element;
+          }}
+          className="scroll-mt-4"
+        >
+          <MyRatingEditor
+            rating={ratingDraft}
+            onRatingChange={setRatingDraft}
+            hasSavedRating={myRating !== null}
+            isSaving={isSavingRating}
+            disabled={!canEdit}
+            onSave={handleSaveRating}
+            onRemove={() => handleSaveRating(null)}
+            onCancel={() => setIsRatingOpen(false)}
+          />
+        </div>
+      )}
+      <button
+        disabled={!canEdit}
+        title={logPlayDisabledReason}
+        onClick={handleStartNewPlay}
+        className="w-full h-12 rounded-2xl bg-[#0e8396] text-white dark:bg-[#38e1ff] dark:text-black font-display font-black text-sm flex items-center justify-center gap-2.5 shadow-lg active:scale-[0.98] transition-transform disabled:opacity-50 disabled:cursor-not-allowed"
+      >
+        <DiceIcon size={18} />
+        <span>Log a play</span>
+      </button>
+    </div>
   ) : null;
   const descriptionBlock = game.description ? (
     <div className="space-y-1.5">
@@ -517,14 +604,26 @@ export default function GameDetailPage() {
             <AuthControl user={user} isLoading={isAuthLoading} authError={authError} />
           </div>
 
-          {/* Rating Badge */}
-          <div className="absolute bottom-[10px] left-[10px] bg-[#ff336d] text-white px-2.5 py-1.5 rounded-lg flex flex-col items-center shadow-lg lg:bottom-auto lg:left-auto lg:right-4 lg:top-4">
-            <span className="font-display text-2xl font-black leading-none">
-              {ratingText}
-            </span>
-            <span className="text-[9px] font-bold tracking-wider mt-1 uppercase opacity-95">
-              BGG RATING
-            </span>
+          {/* Rating Badges: BGG average, plus the owner's own rating once given */}
+          <div className="absolute bottom-[10px] left-[10px] flex items-stretch gap-2 lg:bottom-auto lg:left-auto lg:right-4 lg:top-4">
+            <div className="bg-[#ff336d] text-white px-2.5 py-1.5 rounded-lg flex flex-col items-center shadow-lg">
+              <span className="font-display text-2xl font-black leading-none">
+                {ratingText}
+              </span>
+              <span className="text-[9px] font-bold tracking-wider mt-1 uppercase opacity-95">
+                BGG RATING
+              </span>
+            </div>
+            {myRating !== null && (
+              <div className="bg-[#0e8396] text-white dark:bg-[#38e1ff] dark:text-black px-2.5 py-1.5 rounded-lg flex flex-col items-center shadow-lg">
+                <span className="font-display text-2xl font-black leading-none">
+                  {formatMyRating(myRating)}
+                </span>
+                <span className="text-[9px] font-bold tracking-wider mt-1 uppercase opacity-95">
+                  MY RATING
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -540,7 +639,7 @@ export default function GameDetailPage() {
           <div className="space-y-6 lg:hidden">
             {statusBlock}
             {titleBlock}
-            {actionButton}
+            {renderActionButtons(0)}
             {descriptionBlock}
             {coreInfo}
           </div>
@@ -840,7 +939,7 @@ export default function GameDetailPage() {
             </div>
           )}
 
-              <div className="hidden lg:block">{actionButton}</div>
+              <div className="hidden lg:block">{renderActionButtons(1)}</div>
 
           {/* Mechanics */}
           {game.mechanics && game.mechanics.length > 0 && (
