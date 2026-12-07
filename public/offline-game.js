@@ -128,12 +128,14 @@ function renderGame(game, details) {
   document.getElementById('description-section').hidden = !game.description;
 
   const rating = game.rating ?? game.bgg_rating;
+  const myRating = game.my_rating == null ? NaN : Number(game.my_rating);
   const weight = game.weight ?? game.complexity_weight;
   const badges = document.getElementById('badges');
   badges.replaceChildren();
   for (const label of [
     game.status === 'owned' ? `In collection · ${game.language || 'EN'}` : 'Wanted',
     rating == null ? null : `BGG rating · ${Number(rating).toFixed(1)}`,
+    Number.isFinite(myRating) ? `My rating · ${myRating.toFixed(1)}` : null,
   ]) {
     if (!label) continue;
     const badge = document.createElement('span');

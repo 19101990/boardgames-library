@@ -61,6 +61,9 @@ export interface BoardGame {
   weight?: number | null;
   complexity_weight?: number | null;
 
+  /** The owner's own 1–10 rating (half-point steps), set on the game page. Not a BGG alias. */
+  my_rating?: number | null;
+
   description?: string | null;
   categories?: string[];
   mechanics?: string[];

@@ -18,6 +18,7 @@ import {
   putDemoGame,
   putDemoPlay,
 } from '@/lib/demoStore';
+import { isValidMyRating } from '@/lib/myRating';
 import type { BggExpansion, BoardGame, Expansion, PlayRatings, PlaySession } from '@/types/types';
 
 /**
@@ -294,6 +295,25 @@ export async function moveGameToCollection(mode: LibraryMode, game: BoardGame, l
   const { error } = await supabase.from('games').update({ status: 'owned', language }).eq('id', game.id);
   if (error) {
     console.error('Error moving game to collection:', error);
+    throw new Error(error.message);
+  }
+  return updatedGame;
+}
+
+/** Sets the owner's own 1–10 rating for a game; null removes it. */
+export async function setMyRating(mode: LibraryMode, game: BoardGame, rating: number | null): Promise<BoardGame> {
+  if (rating !== null && !isValidMyRating(rating)) {
+    throw new Error('A rating must be between 1 and 10.');
+  }
+  const updatedGame: BoardGame = { ...game, my_rating: rating };
+  if (mode === 'demo') {
+    await putDemoGame(updatedGame);
+    return updatedGame;
+  }
+
+  const { error } = await supabase.from('games').update({ my_rating: rating }).eq('id', game.id);
+  if (error) {
+    console.error('Error saving rating:', error);
     throw new Error(error.message);
   }
   return updatedGame;
